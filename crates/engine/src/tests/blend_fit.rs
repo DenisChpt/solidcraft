@@ -4300,13 +4300,13 @@ fn face_areas(s: &mut Session, body: &str) -> Vec<f64> {
 /// seam's ends set apart. Since #38021 the kernel built it instead without the wall, the flat and
 /// the arc, and the chamfer was refused for a face whose origin the history did not say. Built,
 /// the far end is the section square to the seam through its end, and the near end the kernel's
-/// open end: from the sheet's contact line at y = 2 to the wall's, d/3 on along the seam, a
-/// parabola through the middle of the section square to the seam there. With
-/// L = √40: the sheet loses L d; the wall loses the strip between the seam and its contact line,
-/// from its near edge (d/3 along the seam per d down) to the far section, L d − d²/6; the chamfer,
-/// d√2 wide, is the trapezoid of its contact lines, L and L − d/3 long, and the parabola's 2/3 of
-/// the triangle d√2/2 by d/3: d√2 (L − d/6 + d/18). Past 1.402 the section at the far end leaves the
-/// wall too, and 1.42 is refused naming the largest distance that fits.
+/// open end: a parabola from the sheet's contact line at y = 2, square to the seam there, to the
+/// wall's, d/3 on along the seam, s = (d/3)(w/(d√2))² with s along the seam and w across the
+/// chamfer. With L = √40: the sheet loses L d; the wall loses the strip between the seam and its
+/// contact line, from its near edge (d/3 along the seam per d down) to the far section, L d − d²/6;
+/// the chamfer, d√2 wide and L long, loses the part before the parabola, a third of d√2 by d/3:
+/// d√2 (L − d/9). Past 1.402 the section at the far end leaves the wall too, and 1.42 is refused
+/// naming the largest distance that fits.
 #[test]
 fn a_surface_chamfer_whose_open_end_runs_onto_the_floor_builds_with_the_seam_s_ends_apart() {
     let l = 40.0_f64.sqrt();
