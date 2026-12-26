@@ -2482,13 +2482,12 @@ impl Ellipse {
     /// that starts on the line inside the stretch then touches it at its start, not a
     /// point further along it.
     ///
-    /// The touch is a point of both curves, so an end counts only where it lies on the
-    /// other curve too: an arc end within the line's own piece (to `near` along it), a line
-    /// end within `near` of the arc over `interval`. A face's circle can be cut where it
-    /// crosses the line, and the arc from that crossing then leaves the stretch at once:
-    /// its end is the one point the two share. The line's own end on the stretch (a corner
-    /// of the face) lies off that arc, and the arc's drop found no point of it there, so
-    /// the touch, and with it the arc's meeting with the line, was lost.
+    /// The touch is a point of both curves, so a line end counts only where the arc over
+    /// `interval` passes within `near` of it. A face's circle can be cut where it crosses
+    /// the line, and the arc from that crossing then leaves the stretch at once: its end is
+    /// the one point the two share. The line's own end on the stretch (a corner of the face)
+    /// lies off that arc, and the arc's drop found no point of it there, so the touch, and
+    /// with it the arc's meeting with the line, was lost.
     ///
     /// # Errors
     ///
@@ -2516,7 +2515,7 @@ impl Ellipse {
         for t in [interval.min(), interval.max()] {
             let p = self.base.evaluate_point(t)?;
             let s = along(p);
-            if p.distance(point + s * vector) <= near && within(s, min2(l0, l1), max2(l0, l1)) {
+            if p.distance(point + s * vector) <= near {
                 ends.push(s);
             }
         }
