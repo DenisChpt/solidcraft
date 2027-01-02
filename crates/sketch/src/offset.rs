@@ -1232,6 +1232,52 @@ impl Sketch {
         best
     }
 
+    /// The lines drawn one after another from `from` to `to`, each from the end it is reached at
+    /// to its other end: at each point the line that ends at `to`, or else the only one that goes
+    /// on. No curve `barred` says is taken, nor one twice. Empty where the lines stop, or branch,
+    /// before they get to `to`.
+    fn lines_from_to(&self, from: Vec2, to: Vec2, barred: &[bool]) -> Vec<(Vec2, Vec2)> {
+        let near = |p: Vec2, q: Vec2| p.dist(q) <= 1e-6;
+        let mut taken = barred.to_vec();
+        let mut run = Vec::new();
+        let mut at = from;
+        for _ in 0..self.curves.len() {
+            let ways: Vec<(usize, Vec2, Vec2)> = self
+                .curves
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !taken.get(*i).copied().unwrap_or(true))
+                .filter_map(|(i, curve)| {
+                    let CurveKind::Line { a, b } = curve.kind else { return None };
+                    let (a, b) = (self.point(a)?, self.point(b)?);
+                    if near(a, b) {
+                        None
+                    } else if near(a, at) {
+                        Some((i, a, b))
+                    } else if near(b, at) {
+                        Some((i, b, a))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            let way = ways.iter().find(|w| near(w.2, to)).or(match ways.as_slice() {
+                [one] => Some(one),
+                _ => None,
+            });
+            let Some(&(i, p, q)) = way else { return Vec::new() };
+            run.push((p, q));
+            if let Some(slot) = taken.get_mut(i) {
+                *slot = true;
+            }
+            if near(q, to) {
+                return run;
+            }
+            at = q;
+        }
+        Vec::new()
+    }
+
     fn refresh_analytic_offsets(&mut self) -> Result<(), SketchError> {
         // Each curve's first index, as `curve_index` finds it. Built when an offset first needs
         // it, and again after a convex offset, the only step here that adds or removes curves.
@@ -1321,12 +1367,14 @@ impl Sketch {
                 _ => Vec2::new(0.0, 0.0),
             };
             let n = pieces.len();
-            // A short line the offset left out when it was made, because the copies of the
-            // pieces beside it met before its own copy started (#32535), is still drawn between
-            // two sources that no longer touch. While it stays run over, the pieces beside it
-            // meet at their crossing as they did. Once its copy has room (a smaller distance, a
+            // The short lines the offset left out when it was made, because the copies of the
+            // pieces beside them met before their own copies started (#32535, #46828), are still
+            // drawn one after another between two sources that no longer touch. While the copies
+            // of those sources still leave them all out ([`offset_copies_kept`]), the sources'
+            // copies meet at their crossing as they did. Once one has room (a smaller distance, a
             // longer line), that crossing lies outside the outline: the offset is refused rather
             // than drawn across the corner.
+            let mut barred: Option<Vec<bool>> = None;
             for i in 0..if offset.closed { n } else { n.saturating_sub(1) } {
                 let j = (i + 1) % n;
                 let (Some(from), Some(to)) = (outline.get(i), outline.get(j)) else { continue };
@@ -1347,22 +1395,38 @@ impl Sketch {
                         "an arc this offset left out has room for a copy now: delete the offset and make it again to follow the whole outline".into(),
                     ));
                 }
-                let Some((ca, cb)) = cad_geom::sketch::line_copy(e, s, offset.distance) else { continue };
-                let drawn = e.dist(s) > 1e-6
-                    && self
-                        .curves
-                        .iter()
-                        .any(|c| matches!(c.kind, CurveKind::Line { a, b } if (near(a, e) && near(b, s)) || (near(a, s) && near(b, e))));
-                if !drawn {
+                if e.dist(s) <= 1e-6 {
                     continue;
                 }
+                // The offset's own curves are not lines it left out.
+                let barred = barred.get_or_insert_with(|| {
+                    let mut barred = vec![false; self.curves.len()];
+                    for id in offset.sources.iter().map(|(id, _)| id).chain(&offset.outputs) {
+                        if let Some(slot) = find(id).and_then(|c| barred.get_mut(c)) {
+                            *slot = true;
+                        }
+                    }
+                    barred
+                });
+                let run = self.lines_from_to(e, s, barred);
                 let (Some(x), Some(y)) = (pieces.get(i), pieces.get(j)) else { continue };
-                let copy = Shape::Line { a: ca, b: cb };
-                let nearest =
-                    |shape: &Shape, guess: Vec2| intersections(shape, &copy).into_iter().min_by(|p, q| p.dist(guess).total_cmp(&q.dist(guess)));
-                if let (Some(ja), Some(jb)) = (nearest(&x.0, (x.2 + ca) * 0.5), nearest(&y.0, (y.1 + cb) * 0.5))
-                    && cad_geom::sketch::runs_along(ja, jb, e, s, 1e-7)
-                {
+                let Some(lines) = run
+                    .iter()
+                    .map(|(p, q)| cad_geom::sketch::line_copy(*p, *q, offset.distance).map(|(a, b)| OffsetCopy::Line(a, b)))
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    continue;
+                };
+                if lines.is_empty() {
+                    continue;
+                }
+                let copy = |p: &(Shape, Vec2, Vec2)| match p.0 {
+                    Shape::Line { .. } => OffsetCopy::Line(p.1, p.2),
+                    circle @ Shape::Round { .. } => OffsetCopy::Arc { circle, start: p.1, end: p.2 },
+                };
+                let count = lines.len();
+                let corner: Vec<OffsetCopy> = std::iter::once(copy(x)).chain(lines).chain(std::iter::once(copy(y))).collect();
+                if offset_copies_kept(&corner, false, offset.distance > 0.0, &[]).iter().skip(1).take(count).any(|k| *k == CopyKept::Yes) {
                     return Err(SketchError::Invalid(
                         "a short line this offset left out has room for a copy now: delete the offset and make it again to follow the whole outline"
                             .into(),
@@ -1499,6 +1563,154 @@ impl Sketch {
         }
         Ok(())
     }
+}
+
+/// How far, in mm, a line's copy must run its way between the copies beside it to keep a copy
+/// ([`offset_copies_kept`]). Copies whose ends are ten times as near as this meet there.
+const OFFSET_ROOM: f64 = 1e-7;
+
+/// The copy of one piece of an outline at an offset, for [`offset_copies_kept`]: a line's copy
+/// from its start to its end, the way the outline runs; an arc's copy, as its circle and its two
+/// ends; or the copy of another curve, which meets nothing here and always stays.
+#[derive(Clone, Copy, Debug)]
+pub enum OffsetCopy {
+    Line(Vec2, Vec2),
+    Arc { circle: Shape, start: Vec2, end: Vec2 },
+    Other,
+}
+
+impl OffsetCopy {
+    fn ends(&self) -> Option<(Vec2, Vec2)> {
+        match *self {
+            OffsetCopy::Line(a, b) => Some((a, b)),
+            OffsetCopy::Arc { start, end, .. } => Some((start, end)),
+            OffsetCopy::Other => None,
+        }
+    }
+
+    fn shape(&self) -> Option<Shape> {
+        match *self {
+            OffsetCopy::Line(a, b) => Some(Shape::Line { a, b }),
+            OffsetCopy::Arc { circle, .. } => Some(circle),
+            OffsetCopy::Other => None,
+        }
+    }
+}
+
+/// What an offset does with the copy of one piece of its outline ([`offset_copies_kept`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopyKept {
+    /// Left out: the copies beside it meet before it starts.
+    No,
+    /// Kept: a line's copy runs its way between the copies beside it, or the copy is no line's.
+    Yes,
+    /// Kept, though the copies beside it run it over: nothing lets it go.
+    RunOver,
+}
+
+/// Which copies an offset of an outline keeps when it leaves out the lines it has no room for
+/// (#32535). A line's copy is run over when the copies beside it meet before it starts, as the
+/// copy of a short line across a corner offset inward further than it reaches: its two joints
+/// come out reversed, or meet. The copies beside it then meet at their own crossing, as a corner
+/// is trimmed back to the crossing, and the line has no copy. A line goes only when the copies
+/// beside it cross, and either neither of them is run over too, or the copies run over one after
+/// another with it and the copy each side of them are all lines that turn toward the offset, by
+/// less than half a turn in all ([`cad_geom::sketch::turns_toward`]), as those of a corner drawn
+/// as several short lines do (#46828). There each copy run over lies outside the wedge of the
+/// copies beside it, so the lines can go in any order and the copies left meet where those of
+/// the whole corner do. Elsewhere, where the order the copies vanish in would matter, a run of
+/// them stays and the offset is refused as before. One line goes at a time, the first in the
+/// outline's order, and what is left is looked at again. A closed outline keeps three pieces and
+/// an open one two, and in an outline too small for the distance every copy is run over, so none
+/// goes. `left`: the copies are to the left of the way the outline runs. `stays`: the pieces
+/// that may not go.
+pub fn offset_copies_kept(copies: &[OffsetCopy], closed: bool, left: bool, stays: &[bool]) -> Vec<CopyKept> {
+    let fewest = if closed { 3 } else { 2 };
+    // Where the copies of pieces `i` and `j` meet, when they do: at their ends where those touch,
+    // else at the crossing nearest them.
+    let meet = |i: usize, j: usize| -> Option<Vec2> {
+        let (x, y) = (copies.get(i)?, copies.get(j)?);
+        let (e, s) = (x.ends()?.1, y.ends()?.0);
+        if e.dist(s) < OFFSET_ROOM * 10.0 {
+            return Some(e);
+        }
+        let guess = (e + s) * 0.5;
+        intersections(&x.shape()?, &y.shape()?).into_iter().min_by(|a, b| a.dist(guess).total_cmp(&b.dist(guess)))
+    };
+    let cross = |i: usize, j: usize| {
+        let shape = |k: usize| copies.get(k).and_then(OffsetCopy::shape);
+        shape(i).zip(shape(j)).is_some_and(|(x, y)| !intersections(&x, &y).is_empty())
+    };
+    let mut order: Vec<usize> = (0..copies.len()).collect();
+    loop {
+        let n = order.len();
+        let before = |k: usize| if k > 0 { Some(k - 1) } else { n.checked_sub(1).filter(|_| closed) };
+        let after = |k: usize| if k + 1 < n { Some(k + 1) } else { closed.then_some(0) };
+        let at = |k: usize| order.get(k).copied();
+        // Whether the copy at `k` is a line the copies beside it run over.
+        let over: Vec<bool> = (0..n)
+            .map(|k| {
+                let (Some(i), Some(c), Some(j)) = (before(k).and_then(at), at(k), after(k).and_then(at)) else { return false };
+                let Some(OffsetCopy::Line(a, b)) = copies.get(c) else { return false };
+                matches!((meet(i, c), meet(c, j)), (Some(ja), Some(jb)) if !cad_geom::sketch::runs_along(ja, jb, *a, *b, OFFSET_ROOM))
+            })
+            .collect();
+        if n <= fewest {
+            return kept(copies.len(), &order, &over);
+        }
+        // Whether the copies run over one after another with the one at `k` may go: one alone, or
+        // lines turning toward the offset with the copies each side of them. Worked out once a run,
+        // from a piece that is not run over (an open outline's ends never are): where every copy
+        // is, nothing goes.
+        let mut may_go = vec![false; n];
+        if let Some(first) = over.iter().position(|o| !*o) {
+            let mut step = 0;
+            while step < n {
+                let pos = |q: usize| (first + q) % n;
+                if !over.get(pos(step)).copied().unwrap_or(false) {
+                    step += 1;
+                    continue;
+                }
+                let len = (step..n).take_while(|q| over.get(pos(*q)).copied().unwrap_or(false)).count();
+                let sides = std::iter::once(pos(step + n - 1)).chain((step..=step + len).map(pos));
+                let dirs: Option<Vec<Vec2>> = sides
+                    .map(|q| match at(q).and_then(|c| copies.get(c)) {
+                        Some(OffsetCopy::Line(a, b)) => Some(*b - *a),
+                        _ => None,
+                    })
+                    .collect();
+                let go = len == 1 || dirs.is_some_and(|dirs| cad_geom::sketch::turns_toward(&dirs, left));
+                for q in step..step + len {
+                    if let Some(m) = may_go.get_mut(pos(q)) {
+                        *m = go;
+                    }
+                }
+                step += len;
+            }
+        }
+        let gone = (0..n).find(|k| {
+            let (Some(i), Some(j)) = (before(*k), after(*k)) else { return false };
+            over.get(*k).copied().unwrap_or(false)
+                && may_go.get(*k).copied().unwrap_or(false)
+                && at(*k).is_some_and(|c| !stays.get(c).copied().unwrap_or(false))
+                && i != j
+                && at(i).zip(at(j)).is_some_and(|(x, y)| cross(x, y))
+        });
+        let Some(gone) = gone else { return kept(copies.len(), &order, &over) };
+        order.remove(gone);
+    }
+}
+
+/// [`offset_copies_kept`]'s answer for `count` copies, those at `order` kept and run over where
+/// `over` says.
+fn kept(count: usize, order: &[usize], over: &[bool]) -> Vec<CopyKept> {
+    let mut out = vec![CopyKept::No; count];
+    for (k, c) in order.iter().enumerate() {
+        if let Some(slot) = out.get_mut(*c) {
+            *slot = if over.get(k).copied().unwrap_or(false) { CopyKept::RunOver } else { CopyKept::Yes };
+        }
+    }
+    out
 }
 
 /// How far the open end of one of joined infinite lines stays from the corner at its other end

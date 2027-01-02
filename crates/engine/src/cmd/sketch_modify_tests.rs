@@ -7385,6 +7385,129 @@ fn offset_leaves_out_a_short_line_its_neighbours_run_over() {
     assert_eq!(sketch(&s).curves.len(), before);
 }
 
+/// #46828: the issue's 80 x 55 outline, its top left corner rounded with 1.7 mm as six short lines,
+/// chords of 15° of the circle of radius 1.7 about (1.7, 53.3) (to the 4 decimals its points are
+/// given to). Inward, each chord's copy is cut short at both ends, as a corner's copies are: the
+/// four inner ones, 1.7 cos 7.5° = 1.685 from the centre, vanish first, the two beside the sides
+/// at about 1.82, and from there on the copies of the top and left sides meet at (d, 55 - d), as
+/// they do when the corner is one arc whose copy is used up. From 1.7 on the offset was refused:
+/// the copies beside a line that is run over were run over too.
+#[test]
+fn offset_leaves_out_a_corner_of_short_lines_its_neighbours_run_over() {
+    let points = [
+        [0.0, 0.0],
+        [80.0, 0.0],
+        [80.0, 55.0],
+        [1.7, 55.0],
+        [1.26, 54.9421],
+        [0.85, 54.7722],
+        [0.4979, 54.5021],
+        [0.2278, 54.15],
+        [0.0579, 53.74],
+        [0.0, 53.3],
+    ];
+    let lines = || json!({"points": points, "closed": true});
+    let ends = |s: &Session, made: &[String]| {
+        let sk = sketch(s);
+        let mut at: Vec<Vec2> = Vec::new();
+        for id in made {
+            let CurveKind::Line { a, b } = sk.curves[sk.curve_index(id).unwrap()].kind else { panic!("{id} is no line") };
+            for p in [sk.point(a).unwrap(), sk.point(b).unwrap()] {
+                if !at.iter().any(|q| q.dist(p) < 1e-9) {
+                    at.push(p);
+                }
+            }
+        }
+        at
+    };
+    // The outline is convex, so its copy d inside is what lies at least d inside every line of
+    // it: each corner of the copy is d from the two lines it follows and no nearer to any other,
+    // and the copy has as many corners as lines.
+    let inside = |p: Vec2, a: [f64; 2], b: [f64; 2]| {
+        let (a, b) = (Vec2::new(a[0], a[1]), Vec2::new(b[0], b[1]));
+        ((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)) / a.dist(b)
+    };
+    let inset = |corners: &[Vec2], d: f64| {
+        corners.iter().all(|p| {
+            let mut far: Vec<f64> = (0..points.len()).map(|k| inside(*p, points[k], points[(k + 1) % points.len()]) - d).collect();
+            far.sort_by(f64::total_cmp);
+            far[0].abs() < 1e-9 && far[1].abs() < 1e-9 && far[2] > -1e-9
+        })
+    };
+    // 1.6: every chord keeps its copy. 1.75: the inner four are gone. From 1.9 on: (d, 55 - d) is
+    // (d - 1.7) √2 inside the centre along the diagonal, and at least 1.685 + (d - 1.7) (sin 97.5° -
+    // cos 97.5°) = 1.685 + 1.122 (d - 1.7) >= d from every chord: each chord's copy passes between
+    // it and the chord.
+    for (d, count) in [(1.6, 10), (1.75, 6), (1.9, 4), (2.5, 4), (3.0, 4)] {
+        let mut s = new_sketch();
+        run(&mut s, "sketch.line", lines());
+        let o = run(&mut s, "sketch.offset", json!({"curves": ["l1"], "distance": d, "side": [40, 27], "chain": true}));
+        let made = ids(&o["curves"]);
+        let corners = ends(&s, &made);
+        assert_eq!((made.len(), corners.len()), (count, count), "{d}: {o}");
+        assert!(inset(&corners, d), "{d}: {corners:?}");
+        if count == 4 {
+            // The rectangle inset by d, as the offset of the corner drawn as one arc.
+            let mut arc = new_sketch();
+            run(&mut arc, "sketch.line", json!({"points": [[0.0, 53.3], [0, 0], [80, 0], [80, 55], [1.7, 55.0]]}));
+            run(&mut arc, "sketch.arc.center_point", json!({"center": [1.7, 53.3], "start": [1.7, 55.0], "end": [0.0, 53.3]}));
+            let a = run(&mut arc, "sketch.offset", json!({"curves": ["l1"], "distance": d, "side": [40, 27], "chain": true}));
+            let by_arc = ends(&arc, &ids(&a["curves"]));
+            for want in [(d, d), (80.0 - d, d), (80.0 - d, 55.0 - d), (d, 55.0 - d)] {
+                let want = Vec2::new(want.0, want.1);
+                assert!(corners.iter().any(|p| p.dist(want) < 1e-9), "{d}: no corner at {want:?}: {corners:?}");
+                assert!(by_arc.iter().any(|p| p.dist(want) < 1e-9), "{d}: the arc's offset has no corner at {want:?}: {by_arc:?}");
+            }
+        }
+    }
+
+    // The offset made at 3 mm follows a new distance while the chords stay run over. At 0.5 mm
+    // they have room, and the copies of the sides would meet at (0.5, 54.5), outside the outline:
+    // the change is refused and the offset stays. So it is at 1.75, where two of them have room.
+    let mut s = new_sketch();
+    run(&mut s, "sketch.line", lines());
+    let o = run(&mut s, "sketch.offset", json!({"curves": ["l1"], "distance": 3, "side": [40, 27], "chain": true}));
+    let (made, param) = (ids(&o["curves"]), o["param"].as_str().unwrap().to_string());
+    run(&mut s, "parameters.change", json!({"name": param, "expression": "2.5 mm"}));
+    assert!(ends(&s, &made).iter().any(|p| p.dist(Vec2::new(2.5, 52.5)) < 1e-9));
+    for smaller in ["0.5 mm", "1.75 mm"] {
+        let e = s.execute("parameters.change", &json!({"name": param, "expression": smaller})).unwrap_err().to_string();
+        assert!(e.contains("left out has room for a copy now"), "{smaller}: {e}");
+        assert!(ends(&s, &made).iter().any(|p| p.dist(Vec2::new(2.5, 52.5)) < 1e-9), "the offset is still the one at 2.5 mm");
+    }
+
+    // No room at all: every side is run over, none is left out, and the offset is refused.
+    let mut s = new_sketch();
+    run(&mut s, "sketch.line", lines());
+    let before = sketch(&s).curves.len();
+    let e = s.execute("sketch.offset", &json!({"curves": ["l1"], "distance": 30, "side": [40, 27], "chain": true})).unwrap_err().to_string();
+    assert!(e.contains("larger than the shape allows"), "{e}");
+    assert_eq!(sketch(&s).curves.len(), before);
+
+    // A concave corner: the L of `offset_turns_a_fillet_it_uses_up_into_a_corner`, its inside
+    // corner rounded with 3 mm as six chords of 15° about (23, 23). Outward their copies shrink
+    // as the round's does. The copy of a chord, 3 cos 7.5° = 2.974 from the centre toward the
+    // corner, lies 4 - 2.974 = 1.026 past the centre at 4 mm, and (24, 24) lies at least
+    // √2 cos 37.5° = 1.122 past it across every chord: each chord's copy passes between (24, 24)
+    // and the chord. The offset has the sharp corners of the arc's offset.
+    for d in [4.0, 6.0] {
+        let mut s = new_sketch();
+        let mut l = vec![[20.0, 23.0], [20.0, 40.0], [0.0, 40.0], [0.0, 0.0], [60.0, 0.0], [60.0, 20.0]];
+        for k in 0..6 {
+            let t = (270.0 - 15.0 * f64::from(k)).to_radians();
+            l.push([23.0 + 3.0 * t.det_cos(), 23.0 + 3.0 * t.det_sin()]);
+        }
+        run(&mut s, "sketch.line", json!({"points": l, "closed": true}));
+        let o = run(&mut s, "sketch.offset", json!({"curves": ["l1"], "distance": d, "side": [50, 35], "chain": true}));
+        let made = ids(&o["curves"]);
+        assert_eq!(made.len(), 6, "{d}: {o}");
+        let corners = ends(&s, &made);
+        for at in [(20.0 + d, 20.0 + d), (20.0 + d, 40.0 + d), (-d, 40.0 + d), (-d, -d), (60.0 + d, -d), (60.0 + d, 20.0 + d)] {
+            assert!(corners.iter().any(|p| p.dist(Vec2::new(at.0, at.1)) < 1e-9), "{d}: no corner at {at:?}: {corners:?}");
+        }
+    }
+}
+
 /// #11251: an L, 60 x 40 with 20 mm legs, its inside corner rounded with 3 mm, offset outward by
 /// more than the round's radius. The copies of the sides beside the round cross at (20 + d, 20 + d)
 /// before either gets to it, so the offset has a sharp corner there. It was refused as "the offset

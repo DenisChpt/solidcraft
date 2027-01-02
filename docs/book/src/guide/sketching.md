@@ -610,7 +610,9 @@ private arc centres and construction flags, for independent editing.
 Other chains of lines and arcs, such as an L with a small fillet in its inside corner or an
 open chain, get a sharp corner too where the offset uses up a fillet. There the arc is left
 out for good: the corner follows a new distance, but a distance that would leave the arc
-room again is refused, and the offset has to be deleted and made again.
+room again is refused, and the offset has to be deleted and made again. A corner drawn as
+short lines does the same: a line whose copy has no room between the copies beside it is left
+out, so such a corner offset past its radius gets the sharp corner one arc would.
 
 **Ends** closes an offset of an open chain, with straight lines (**Line**) or half circles
 (**Arc**) at both ends. A one-sided offset is joined to the curves you picked, a symmetric or

@@ -1573,6 +1573,30 @@ pub fn runs_along(start: Vec2, end: Vec2, a: Vec2, b: Vec2, tol: f64) -> bool {
     })
 }
 
+/// Whether lines that follow one another, by their directions in order, turn only to the left
+/// (to the right when `left` is false) or run straight on, by less than half a turn from the
+/// first to the last: a stretch of outline that is convex on that side, as a corner drawn as
+/// short lines is. Offset to that side, each line's copy is cut short at both ends, and a copy
+/// that the copies beside it run over lies outside their wedge: it can be left out, in any
+/// order, without changing where the others meet.
+pub fn turns_toward(dirs: &[Vec2], left: bool) -> bool {
+    let turn = |u: Vec2, v: Vec2| {
+        let c = u.x * v.y - u.y * v.x;
+        if left { c } else { -c }
+    };
+    // From `u` to `v` is a turn of 0 or more that way, and less than half a turn.
+    let ahead = |u: Vec2, v: Vec2| {
+        let t = turn(u, v);
+        t > 0.0 || (t >= 0.0 && u.x * v.x + u.y * v.y > 0.0)
+    };
+    let Some(first) = dirs.first() else {
+        return false;
+    };
+    dirs.windows(2)
+        .all(|w| matches!(w, [u, v] if ahead(*u, *v)))
+        && dirs.iter().skip(1).all(|v| ahead(*first, *v))
+}
+
 /// The radius of an arc's copy at `distance` to the left of the way it is walked (negative: to its
 /// right), for an arc of radius `radius` walked anticlockwise when `ccw`; `None` where the
 /// distance uses the radius up and there is no arc left to draw.
@@ -2629,6 +2653,34 @@ mod tests {
             assert_eq!(on(p, up), None);
         }
         assert_eq!(on(Vec2::new(5.0, 2.0), Vec2::new(1.0, 0.0)), None);
+    }
+
+    /// A corner drawn as lines turning left 30° at a time, +x, 30°, 60°, 90°, turns left by 90°
+    /// in all: convex on the left, not on the right. A turn back to the right (60° after 90°), a
+    /// half turn in all (+x to -x) or more (a fourth line at 210°) is not; straight on (+x twice)
+    /// is, and no line at all is not.
+    #[test]
+    fn lines_turning_one_way_by_less_than_half_a_turn_turn_toward_that_side() {
+        let at = |deg: f64| {
+            let t = deg.to_radians();
+            Vec2::new(crate::det::cos(t), crate::det::sin(t))
+        };
+        let corner = [at(0.0), at(30.0), at(60.0), at(90.0)];
+        assert!(turns_toward(&corner, true));
+        assert!(!turns_toward(&corner, false));
+        let back = [at(0.0), at(90.0), at(60.0)];
+        assert!(!turns_toward(&back, true) && !turns_toward(&back, false));
+        let v = Vec2::new;
+        assert!(!turns_toward(
+            &[v(1.0, 0.0), v(0.0, 1.0), v(-1.0, 0.0)],
+            true
+        ));
+        assert!(!turns_toward(
+            &[at(0.0), at(90.0), at(150.0), at(210.0)],
+            true
+        ));
+        assert!(turns_toward(&[at(0.0), at(0.0)], true));
+        assert!(!turns_toward(&[], true));
     }
 
     /// A line along +x copies 2 to its left at y = 2 and 2 to its right at y = -2; a copy cut

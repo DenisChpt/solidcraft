@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 use solidcraft_doc::ProfileSel;
 use solidcraft_kernel::planar;
 use solidcraft_sketch::{
-    ConstraintKind, ConvexOffsetFit, Curve, CurveKind, END_TOL, OffsetEnd, Shape, Sketch, SketchPatternKind, TwoCircles, Wire, WireSpace,
-    intersections, intersections_within, touches_by_corner,
+    ConstraintKind, ConvexOffsetFit, CopyKept, Curve, CurveKind, END_TOL, OffsetCopy, OffsetEnd, Shape, Sketch, SketchPatternKind, TwoCircles, Wire,
+    WireSpace, intersections, intersections_within, touches_by_corner,
 };
 
 use super::optional_flag;
@@ -6114,64 +6114,31 @@ fn without_used_up_arcs(sk: &Sketch, order: &[(usize, bool)], sources: &[(String
     (kept, beside)
 }
 
-/// The walked chain without the straight pieces its offset at `d` has no room for (#32535). A
-/// line whose two neighbours' copies meet before its own copy starts is overrun: a short line
-/// across a corner, offset inward by more than it reaches. Its neighbours then meet at their own
-/// crossing and the line has no copy, as a corner is trimmed back to the crossing. A line is
-/// only left out when both neighbours keep a copy of their own and those copies cross, so an
-/// outline too small for the distance as a whole keeps all its pieces and is refused as before.
-/// One line goes at a time, and what is left is looked at again. The arcs the distance uses up go
-/// before any line ([`without_used_up_arcs`]), and a line beside one stays: the offset's refresh
-/// looks for one curve where it left something out.
+/// The walked chain without the straight pieces its offset at `d` has no room for (#32535,
+/// #46828): the lines whose copies the copies beside them run over, as short lines across a
+/// corner offset inward by more than they reach, which [`solidcraft_sketch::offset_copies_kept`]
+/// leaves out. The copies beside them then meet at their own crossing. The arcs the distance uses
+/// up go before any line ([`without_used_up_arcs`]), and a line beside one stays: the offset's
+/// refresh looks for one curve where it left something out.
 fn without_overrun_lines(sk: &Sketch, order: &[(usize, bool)], sources: &[(String, bool)], closed: bool, d: f64) -> Walk {
-    let ((mut order, mut sources), beside) = without_used_up_arcs(sk, order, sources, closed, d);
+    let ((order, sources), beside) = without_used_up_arcs(sk, order, sources, closed, d);
     if order.len() != sources.len() {
         return (order, sources);
     }
-    loop {
-        let n = order.len();
-        // A closed outline keeps three pieces, an open chain two.
-        if n <= if closed { 3 } else { 2 } {
-            break;
-        }
-        let Some(pieces) = order.iter().map(|(c, f)| offset_piece(sk, *c, *f, d)).collect::<Option<Vec<Piece>>>() else { break };
-        let ends = |p: &Piece| match p {
-            Piece::Line(a, b) => Some((*a, *b)),
-            Piece::Arc(_, _, _, s, e, _) => Some((*s, *e)),
-            Piece::Free(_) => None,
-        };
-        // Where the copies of pieces `i` and `j` meet, when they do.
-        let meet = |i: usize, j: usize| -> Option<Vec2> {
-            let (x, y) = (pieces.get(i)?, pieces.get(j)?);
-            let (e, s0) = (ends(x)?.1, ends(y)?.0);
-            if e.dist(s0) < TOL * 10.0 {
-                return Some(e);
-            }
-            let guess = (e + s0) * 0.5;
-            intersections(&piece_shape(x), &piece_shape(y)).into_iter().min_by(|a, b| a.dist(guess).total_cmp(&b.dist(guess)))
-        };
-        let before = |k: usize| if k > 0 { Some(k - 1) } else { closed.then_some(n - 1) };
-        let after = |k: usize| if k + 1 < n { Some(k + 1) } else { closed.then_some(0) };
-        // Whether line `k`'s copy is run over: its joints come out reversed, or meet.
-        let overrun = |k: usize| -> bool {
-            let Some(Piece::Line(a, b)) = pieces.get(k) else { return false };
-            let (Some(i), Some(j)) = (before(k), after(k)) else { return false };
-            matches!((meet(i, k), meet(k, j)), (Some(ja), Some(jb)) if (jb - ja).dot(*b - *a) <= TOL * a.dist(*b))
-        };
-        let gone = (0..n).find(|k| {
-            let (Some(i), Some(j)) = (before(*k), after(*k)) else { return false };
-            overrun(*k)
-                && sources.get(*k).is_some_and(|(id, _)| !beside.contains(id))
-                && !overrun(i)
-                && !overrun(j)
-                && i != j
-                && pieces.get(i).zip(pieces.get(j)).is_some_and(|(x, y)| !intersections(&piece_shape(x), &piece_shape(y)).is_empty())
-        });
-        let Some(gone) = gone else { break };
-        order.remove(gone);
-        sources.remove(gone);
-    }
-    (order, sources)
+    let Some(pieces) = order.iter().map(|(c, f)| offset_piece(sk, *c, *f, d)).collect::<Option<Vec<Piece>>>() else {
+        return (order, sources);
+    };
+    let copies: Vec<OffsetCopy> = pieces
+        .iter()
+        .map(|p| match p {
+            Piece::Line(a, b) => OffsetCopy::Line(*a, *b),
+            Piece::Arc(_, _, _, s, e, _) => OffsetCopy::Arc { circle: piece_shape(p), start: *s, end: *e },
+            Piece::Free(_) => OffsetCopy::Other,
+        })
+        .collect();
+    let stays: Vec<bool> = sources.iter().map(|(id, _)| beside.contains(id)).collect();
+    let kept = solidcraft_sketch::offset_copies_kept(&copies, closed, d > 0.0, &stays);
+    order.into_iter().zip(sources).zip(kept).filter(|(_, kept)| *kept != CopyKept::No).map(|(piece, _)| piece).unzip()
 }
 
 /// Build one side of a chain offset at the signed distance `d`. `order` and `sources` are the
