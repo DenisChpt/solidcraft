@@ -1,0 +1,1 @@
+blend: a round or chamfer beside a post or another wall, whose edge ends between two sloped faces that meet in a valley, ends on the higher of the two faces as it does without the wall, instead of on the lower one (#46611)

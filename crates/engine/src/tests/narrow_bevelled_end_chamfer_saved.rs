@@ -93,6 +93,48 @@ fn a_chamfer_ending_in_a_valley_saved_by_0_79_0_opens_as_saved() {
     holds(&mut s, "rebuilt", &[("L", 6374.0 + 1.0 / 3.0, 10)]);
 }
 
+/// #46611: `valley-beside-a-post-0.80.0.sc`, saved by SolidCraft 0.80.0, is a plate x -200 to 300,
+/// y 0 to 20, z -20 to 0, joined to a block x -190 to 300, y -30 to 20, z -10 to 10 cut back to
+/// x >= z and x >= -y, and to a post of radius 5 about (-120, 7) from z = -8 to 12. The block adds
+/// 59000 over the plate (y 0 to 20, z 0 to 10, x from z to 300) and 170833 1/3 in front of it (at
+/// w = -y, z from -10 to 10, x from the larger of z and w to 300), the post 300 pi above the
+/// plate: 429833 1/3 + 300 pi mm³. The plate's top front edge, from x = -200 to the origin, ends
+/// there between the block's two cut faces, and has a 6 mm round.
+///
+/// With a = y and b = -z over the round's section `A = 36 (1 - pi/4)`, the round takes from
+/// x = -200 to the higher of the two faces, `-min(a, b)`: `200 A` less the integral of min(a, b),
+/// `216 ((1 + sqrt 2) / 3 - pi/4)`. It takes less what stays under the post: the section is
+/// `6 - sqrt(36 - (6 - a)²)` deep over the chord `2 sqrt(25 - (a - 7)²)` of the post's circle,
+/// for a from 2 to 6 (the midpoint rule). 0.80.0 ended the round on the lower face, `-max(a, b)`,
+/// and left the integral of |a - b| more, `216 (1 - 2 sqrt 2 / 3)` = 12.353. It opens as saved
+/// and says so; Undo takes the right one.
+#[test]
+fn a_round_beside_a_post_ending_in_a_valley_saved_by_0_80_0_opens_as_saved() {
+    let root2 = 2.0_f64.sqrt();
+    let area = 36.0 * (1.0 - PI / 4.0);
+    let n = 400_000_u32;
+    let mut under = 0.0;
+    for i in 0..n {
+        let a = 2.0 + 4.0 * (f64::from(i) + 0.5) / f64::from(n);
+        let depth = 6.0 - (36.0 - (6.0 - a) * (6.0 - a)).sqrt();
+        under += 2.0 * (25.0 - (a - 7.0) * (a - 7.0)).sqrt() * depth;
+    }
+    under *= 4.0 / f64::from(n);
+    let part = 429_833.0 + 1.0 / 3.0 + 300.0 * PI;
+    let rebuilt = part - (200.0 * area - 216.0 * ((1.0 + root2) / 3.0 - PI / 4.0) - under);
+    let saved = rebuilt + 216.0 * (1.0 - 2.0 * root2 / 3.0);
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tests/fixtures/valley-beside-a-post-0.80.0.sc");
+    let mut s = Session { open_stale: Some(Box::new(|_| panic!("nothing view-only is shown"))), ..Session::default() };
+    run(&mut s, "doc.open", json!({"path": path}));
+    holds(&mut s, "shown as saved", &[("P", saved, 16)]);
+    let said = s.settle_recheck(true).join(" ");
+    assert!(said.contains("came out differently"), "{said}");
+    holds(&mut s, "kept as saved", &[("P", saved, 16)]);
+    run(&mut s, "edit.undo", json!({}));
+    assert!(s.model.results.iter().all(|r| r.error.is_none()), "{:?}", s.model.results);
+    holds(&mut s, "rebuilt", &[("P", rebuilt, 14)]);
+}
+
 /// #15082: `chamfer-under-round-wall-refused-0.69.0.sc`, saved by SolidCraft 0.69.0: a plate 4 thick,
 /// x 0 to 30 and y 5 to 40, its corner at (0, 5) rounded 8, and on it a wall 8 high from y = 10, its
 /// corner rounded 5. The plate's top edge is chamfered 1 from x = 30 round the 8 to (0, 15), where

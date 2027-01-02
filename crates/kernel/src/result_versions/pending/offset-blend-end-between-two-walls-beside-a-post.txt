@@ -1,0 +1,1 @@
+offset: a Move or Offset Faces put-back that reblends a round or chamfer beside a post or another wall, whose edge ends between two sloped faces that meet in a valley, ends it on the higher of the two faces as a fillet does (#46611)

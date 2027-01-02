@@ -96,6 +96,17 @@
 //! from a loop's column, and [`WallColumn::leaves_no_room`] tells the walls beside which a
 //! blend of any size has no room on the face.
 //!
+//! The two planes an End lies on are no walls of the plan. Where a picked edge ends at a vertex of
+//! four edges between two planes, one standing on each of its faces, that meet there in a convex
+//! edge, the blend ends on those planes as it does with nothing else on the faces: each rail on its
+//! own, the cap split where they cross, or all on the one that ends both rails
+//! (`fillet_corner::topology::nx1_end::ridge`). Their feet are left out ([`ends_on_two_walls`]). Carried on one at a time, each plane gave back all
+//! that lies behind it, so the two gave back what lies behind either of them, where the walls'
+//! solid is what lies behind both: the blend ended on the lower plane where it ends on the higher.
+//! Nor is a column planned whose box reaches the foot of one of those planes ([`holds_a_side`]): a
+//! post beside the edge's end. The box cut away would take some of the two planes' solid with the
+//! post, and the blend on what is left would end on the other plane alone.
+//!
 //! A wall standing on a sphere (a ball with a leg, its flat's rim rounded beside the leg) has no
 //! one direction to sweep its foot along, so [`plan_on_spheres`] plans it apart, as a
 //! [`SphereWall`]: a box round the wall's foot, and how far the wall is carried on into the ball.
@@ -2161,11 +2172,119 @@ struct Feet {
     /// The feet of plane walls at any other slope and, where asked for, of cylinders about an axis
     /// along the face.
     slanted: Vec<Foot>,
+    /// The side edges of an End on two walls, which are no feet ([`ends_on_two_walls`]).
+    end_sides: Vec<EdgeId>,
+}
+
+/// The face across the edge `e` from the face `f`, where `e` has two faces.
+fn across(b: &Brep, e: EdgeId, f: FaceId) -> Result<Option<FaceId>> {
+    let faces = edge::faces(b, e, None)?;
+    Ok(match *faces.as_slice() {
+        [a, c] if a == f => Some(c),
+        [a, c] if c == f => Some(a),
+        _ => None,
+    })
+}
+
+/// Whether the concave edge `g` of the flat face `f` is a side edge of an End on two walls of one
+/// solid. A picked edge of `f` ends at a vertex of `g` where four edges meet: that edge, `g`, the
+/// side edge on its other face and the edge between the two walls across the side edges. The walls
+/// are planes, the other side edge is concave too, and the edge between the walls is convex: the
+/// walls' solid is what lies behind both planes. The blend ends on them there: each rail on its own
+/// wall and the cap split where the planes cross, or all on the one that ends both rails
+/// (`fillet_corner::topology::nx1_end::ridge`). They are the End's faces, not walls the blend runs
+/// into. Carried on through the two faces one at a
+/// time, each gave back all that lies behind its own plane, so the two gave back what lies behind
+/// either of them: the blend ended on the lower plane, where it ends on the higher one.
+///
+/// # Errors
+/// The kernel's errors reading the edges, their faces and vertices.
+fn ends_on_two_walls(
+    k: &Kernel,
+    b: &mut Brep,
+    f: FaceId,
+    g: EdgeId,
+    picked: &[EdgeId],
+) -> Result<bool> {
+    let Some(vertices) = ends(b, g)? else {
+        return Ok(false);
+    };
+    for v in vertices {
+        let at = vertex::edges(b, v, None)?;
+        let mut blended = at.iter().copied().filter(|e| picked.contains(e));
+        let (Some(q), None, 4) = (blended.next(), blended.next(), at.len()) else {
+            continue;
+        };
+        let Some(other) = across(b, q, f)? else {
+            continue;
+        };
+        // the side edge on the picked edge's other face, and the fourth edge
+        let side = vertex::edges(b, v, Some(other))?
+            .into_iter()
+            .find(|&e| e != q);
+        let Some(side) = side.filter(|&e| e != g) else {
+            continue;
+        };
+        let Some(between) = at.iter().copied().find(|&e| e != q && e != g && e != side) else {
+            continue;
+        };
+        let (Some(wall), Some(other_wall)) = (across(b, g, f)?, across(b, side, other)?) else {
+            continue;
+        };
+        if wall == other_wall || across(b, between, wall)? != Some(other_wall) {
+            continue;
+        }
+        if outward_plane(k, b, wall).is_ok()
+            && outward_plane(k, b, other_wall).is_ok()
+            && is_concave_edge(k, b, side)?
+            && !is_concave_edge(k, b, between)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the rectangle `corners`, grown by `by`, holds a point of one of the straight edges
+/// `sides`, seen square to it: the segment between each edge's ends, clipped to the rectangle's
+/// two strips, leaves something. A NaN counts as within.
+///
+/// # Errors
+/// The kernel's errors reading the edges' vertices.
+fn holds_a_side(b: &Brep, corners: &[Point3; 4], sides: &[EdgeId], by: f64) -> Result<bool> {
+    let [c0, c1, _, c3] = *corners;
+    for &g in sides {
+        let Some([s, t]) = ends(b, g)? else {
+            continue;
+        };
+        let (a, z) = (vertex::point(b, s)?, vertex::point(b, t)?);
+        let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
+        for side in [c1 - c0, c3 - c0] {
+            let long = side.length();
+            // the segment's point at `w` along it is `from + w along` along this side
+            let (from, along) = ((a - c0).dot(side) / long, (z - a).dot(side) / long);
+            let (p, q) = ((-by - from) / along, (long + by - from) / along);
+            if along == 0.0 {
+                if from < -by || from > long + by {
+                    hi = -1.0;
+                }
+            } else if p <= q {
+                (lo, hi) = (lo.max(p), hi.min(q));
+            } else {
+                (lo, hi) = (lo.max(q), hi.min(p));
+            }
+        }
+        if lo <= hi {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The concave edges of the flat face `f` (outward normal `up`) that are not in `picked`, with
-/// the one wall each is the foot of. `round_walls`: also the feet of cylinders about an axis along
-/// the face.
+/// the one wall each is the foot of, but for the side edges of an End on two walls
+/// ([`ends_on_two_walls`]). `round_walls`: also the feet of cylinders about an axis along the
+/// face.
 fn feet_on(
     k: &Kernel,
     b: &mut Brep,
@@ -2179,9 +2298,14 @@ fn feet_on(
         walls: Vec::new(),
         planar: Vec::new(),
         slanted: Vec::new(),
+        end_sides: Vec::new(),
     };
     for g in face4::edges(b, f, None, false, None)? {
         if picked.contains(&g) || !is_concave_edge(k, b, g)? {
+            continue;
+        }
+        if ends_on_two_walls(k, b, f, g, picked)? {
+            out.end_sides.push(g);
             continue;
         }
         let others: Vec<FaceId> = edge::faces(b, g, None)?
@@ -2257,7 +2381,15 @@ pub fn plan(
                 mut walls,
                 planar,
                 slanted,
+                end_sides,
             } = feet_on(k, b, f, up, picked, round_walls)?;
+            // the box cut away above the face for a column must hold no side edge of an End on two
+            // walls: it would take some of those walls away, and the blend on what is left would not
+            // end on both
+            let by = vertex::corner::xsect_tol_3d_of_brep(k, b);
+            let clear = |b: &Brep, corners: &[Point3; 4]| -> Result<bool> {
+                Ok(!holds_a_side(b, corners, &end_sides, by)?)
+            };
             if feet.is_empty() && slanted.is_empty() {
                 continue;
             }
@@ -2350,7 +2482,9 @@ pub fn plan(
                     continue;
                 }
                 if let Some(column) = half_space_column(k, b, f, up, &run, picked, size, below)? {
-                    columns.push(column);
+                    if clear(b, &column.box_corners)? {
+                        columns.push(column);
+                    }
                 }
             }
             let Some((found, carried)) = found else {
@@ -2420,6 +2554,9 @@ pub fn plan(
                 let Some(box_corners) = box_around(&[(&around, size)], at, up) else {
                     continue;
                 };
+                if !clear(b, &box_corners)? {
+                    continue;
+                }
                 columns.push(WallColumn {
                     face: f,
                     pieces: pieces.into_iter().map(|p| moved(p, up * -above)).collect(),
@@ -2455,6 +2592,9 @@ pub fn plan(
                 let Some(box_corners) = box_around(&[(&around, size)], at, up) else {
                     continue;
                 };
+                if !clear(b, &box_corners)? {
+                    continue;
+                }
                 columns.push(WallColumn {
                     face: f,
                     pieces: vec![moved(circle, up * -above)],

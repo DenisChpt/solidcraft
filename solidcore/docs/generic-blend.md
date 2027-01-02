@@ -1071,7 +1071,15 @@ ball's sphere. Setback: the rounds stop short and a 2n-sided hole is filled.*
   the face beside them in their runs; where it does not, no loop or cylinder of that face is
   planned and the planes square to it join those runs, of which only a run with a leaning wall
   is planned, or, as a caller's last try (`BlendOptions::square_wall_runs`), a run of walls all
-  square to the face that a straight rounded edge runs into at its end. A round refused as having no room on the flat face is built this way under one
+  square to the face that a straight rounded edge runs into at its end. The two planes an End
+  lies on are no walls of the plan: where a rounded edge ends at a vertex of four edges between
+  two planes, one standing on each of its faces, that meet there in a convex edge, the round ends
+  on them as it does alone (An End on a ridge or in a valley, §3.2), and neither plane is carried
+  on. Carried on one at a time, each gave back all that lies behind it, so the two gave back what
+  lies behind either of them, and the round ended on the lower plane where it ends on the higher
+  one. Nor is a wall planned whose box reaches the foot of one of those planes (a post beside the
+  edge's end): cut away, the box would take some of their solid with it, and the round would end
+  on the other plane alone. A round refused as having no room on the flat face is built this way under one
   condition, a planned wall that leaves none at any size: one leaning over the face, or one
   whose foot ends on the rounded edge. And where the build with the columns of such feet gives
   nothing, the round is built with the columns of the faces whose feet all close into loops,

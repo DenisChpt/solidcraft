@@ -47549,6 +47549,107 @@ mod round_into_wall {
         }
     }
 
+    /// SolidCraft #46611's part: a plate x -200..300, y 0..20, z -20..0, joined to a block x
+    /// -190..300, y -30..20, z -10..10 cut back to `x >= z tan(top)` and `x >= -y tan(front)`
+    /// (angles in degrees). The plate's top front edge (y = z = 0) runs from x = -200 to the origin
+    /// and ends there between the block's two cut faces, the first standing on the plate's top and
+    /// the second on its front. They meet in a convex edge of the block from the origin. With
+    /// `post`, a post of radius 5 about (-120, 7) from z = -8 to 12, 2 from the edge.
+    fn plate_into_a_valley(top: f64, front: f64, post: bool) -> Body {
+        use solidcore_ops::affine::rotation;
+        // all of the block past the plane through the origin with the normal `n`
+        let past = |n: [f64; 3]| {
+            let tool = make_cylinder([0.0; 3], 700.0, 700.0).unwrap();
+            let turn = (n[0] * n[0] + n[1] * n[1]).sqrt().atan2(n[2]);
+            tool.transform(&rotation([0.0; 3], [-n[1], n[0], 0.0], turn).unwrap())
+                .unwrap();
+            tool
+        };
+        let (t, f) = (top.to_radians(), front.to_radians());
+        let mut block = make_box([-190.0, -30.0, -10.0], [490.0, 50.0, 20.0]).unwrap();
+        for n in [[-t.cos(), 0.0, t.sin()], [-f.cos(), -f.sin(), 0.0]] {
+            block = boolean(block, past(n), BooleanOp::Subtract)
+                .unwrap()
+                .unwrap();
+        }
+        let plate = make_box([-200.0, 0.0, -20.0], [500.0, 20.0, 20.0]).unwrap();
+        let part = boolean(plate, block, BooleanOp::Union).unwrap().unwrap();
+        if !post {
+            return part;
+        }
+        let post = make_cylinder([-120.0, 7.0, -8.0], 5.0, 20.0).unwrap();
+        boolean(part, post, BooleanOp::Union).unwrap().unwrap()
+    }
+
+    /// A round of `r` on [`plate_into_a_valley`]'s edge, beside the post. Its section is the
+    /// corner's square less the ball's quarter disc, `A = (1 - pi/4) r^2`, and it runs from the
+    /// plate's end x = -200 to the block, which it meets at `x = max(z tan(top), -y tan(front))`,
+    /// the higher of the two cut faces. So it takes `200 A` less the integral of
+    /// `min(-z tan(top), y tan(front))` over the section. At 45 and 45 degrees that is the integral
+    /// of `min(y, -z)`: `r^3 / 3` over the corner's square less `pi r^3 / 4 - sqrt(2) r^3 / 3` over
+    /// the ball's quarter disc (there it is `r` less the larger of the distances in from the ball's
+    /// centre, whose integral is `2 r^3 sin(pi / 4) / 3`), so `r^3 ((1 + sqrt 2) / 3 - pi / 4)`.
+    /// With one face square to the edge it is 0. It takes less what stays under the post, the
+    /// post's circle carried on down ([`edge_beside_the_post`]): at `y` from the front the section
+    /// is `r - sqrt(r^2 - (r - y)^2)` deep, over the circle's chord `2 sqrt(25 - (y - 7)^2)`, for
+    /// `y` from 2 to `r`. With `y = 7 - 5 cos(s)` that is the integral of
+    /// `50 sin(s)^2 (r - sqrt(r^2 - (r - y)^2))` from 0 to `acos((7 - r) / 5)`, by the midpoint rule
+    /// on 400000 points. Other slopes are checked against the round made first, the post joined
+    /// after it: the post's material fills the round under it.
+    ///
+    /// The post is nearer the edge than the round, so the round is built on the part without the
+    /// post, whose material within its circle carried on down is given back. The block's two
+    /// faces are the end's, not walls it runs into. Each was carried on down too, one at a time, so
+    /// together they gave back all that lies behind either of them: the round ended on the lower
+    /// face, 12.35 mm³ short at the issue's 6 mm. With one face square, the other was carried on
+    /// alone and the round ended on it, or the post was not carried on and the round refused.
+    #[test]
+    fn a_round_beside_a_post_ending_between_two_sloped_faces_ends_on_the_higher() {
+        all_fixes();
+        // (a part of 430000 mm³: its volume to a part in 1e12)
+        let volume = |b: &Body| b.volume(1e-12).unwrap();
+        let edge = [-195.0, 0.0, 0.0];
+        for r in [3.0_f64, 6.0] {
+            let area = (1.0 - std::f64::consts::FRAC_PI_4) * r * r;
+            let n = 400_000_u32;
+            let end = ((7.0 - r) / 5.0).acos();
+            let mut under = 0.0;
+            for i in 0..n {
+                let s = (f64::from(i) + 0.5) / f64::from(n) * end;
+                let y = 7.0 - 5.0 * s.cos();
+                under += 50.0 * s.sin() * s.sin() * (r - (r * r - (r - y) * (r - y)).sqrt());
+            }
+            under *= end / f64::from(n);
+            let valley = r * r * r * ((1.0 + 2.0_f64.sqrt()) / 3.0 - std::f64::consts::FRAC_PI_4);
+            for (top, front, want) in [
+                (45.0, 45.0, Some(200.0 * area - valley - under)),
+                (45.0, 0.0, Some(200.0 * area - under)),
+                (0.0, 45.0, Some(200.0 * area - under)),
+                (30.0, 60.0, None),
+            ] {
+                let at = format!("r {r}, {top} and {front} degrees");
+                let b = plate_into_a_valley(top, front, true);
+                let before = volume(&b);
+                let e = edge_at(&b, edge);
+                blend(&b, Blend::Round, &[e], &[r], &[], Corners::Filled)
+                    .unwrap_or_else(|e| panic!("{at}: {e:?}"));
+                assert!(b.check(CheckLevel::All).unwrap().is_valid(), "{at}");
+                assert_eq!(b.solid_count().unwrap(), 1, "{at}");
+                let got = before - volume(&b);
+                let want = want.unwrap_or_else(|| {
+                    // the round made first, the post joined after it
+                    let first = plate_into_a_valley(top, front, false);
+                    let e = edge_at(&first, edge);
+                    blend(&first, Blend::Round, &[e], &[r], &[], Corners::Filled).unwrap();
+                    let post = make_cylinder([-120.0, 7.0, -8.0], 5.0, 20.0).unwrap();
+                    let joined = boolean(first, post, BooleanOp::Union).unwrap().unwrap();
+                    before - volume(&joined)
+                });
+                assert!(rel(got, want) < 1e-7, "{at}: took {got}, not {want}");
+            }
+        }
+    }
+
     /// A disc as [`boss_under_disc`]'s with, under it, the elliptic boss of semi-axes 6 (x)
     /// and 4 (y) about (4, 0), 3 tall: its wall a surface of extrusion of the ellipse (a
     /// rational spline). The ellipse's end at (10, 0) touches the rim from inside: its
