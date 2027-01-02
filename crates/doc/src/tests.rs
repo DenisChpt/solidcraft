@@ -2588,6 +2588,85 @@ fn a_pattern_in_a_component_of_many_builds_with_all_of_its_features() {
     assert_pattern_posts_and_bores(&st.body("Body1").unwrap().body);
 }
 
+/// A disc of radius 50 and height 20 with a tooth on its round side: a rectangle from x = `x0` to
+/// `x1` and from z = 5 to 15 on the plane y = 60, extruded 5 away from the disc (and 2 toward it
+/// with `second_side`) and joined to it, From Object on the side at (14, 48, 10) by that point
+/// alone, as a plugin or a script that writes a design may give it (no face name). Then `copies` of
+/// the tooth: a pattern or a mirror.
+fn tooth_on_a_disc(x0: f64, x1: f64, second_side: bool, copies: serde_json::Value) -> Document {
+    let mut doc = Document::new("tooth on a disc");
+    circle_extrude(&mut doc, 0, "Disc", PlaneRef::Origin { name: "XY".into() }, Vec2::new(0.0, 0.0), 50.0, "20", "new_body");
+    // The sketch's x runs along -X and its y along Z, so its normal is +Y.
+    let plane = <Plane as solidcraft_geom::PlaneGeom>::new(Vec3::new(0.0, 60.0, 0.0), Vec3::new(-1.0, 0.0, 0.0), Vec3::Z).unwrap();
+    let mut sk = Sketch::new();
+    let corners = [(-x1, 5.0), (-x0, 5.0), (-x0, 15.0), (-x1, 15.0)].map(|(u, v)| sk.add_point(Vec2::new(u, v), None).unwrap());
+    for (a, b) in corners.iter().zip(corners.iter().cycle().skip(1)) {
+        sk.add_line_pts(*a, *b, None).unwrap();
+    }
+    let sketch = doc.add_feature(FeatureKind::Sketch { plane: PlaneRef::Custom { plane }, sketch: sk }, Some("Tooth sketch")).unwrap();
+    let mut extent = serde_json::json!({"convention": "total_distance", "direction": "positive", "distance": "5", "from": [14.0, 48.0, 10.0]});
+    if second_side {
+        extent["distance2"] = serde_json::json!("2");
+    }
+    add_in(
+        &mut doc,
+        0,
+        "Tooth",
+        serde_json::json!({"type": "extrude", "sketch": sketch, "profiles": {"type": "all"}, "extent": extent, "operation": "join"}),
+    );
+    let tooth = doc.find_feature("Tooth").map_or(0, |f| f.id);
+    let mut copies = copies;
+    copies["features"] = serde_json::json!([tooth]);
+    add_in(&mut doc, 0, "Copies", copies);
+    doc
+}
+
+/// #46552: the copies of a tooth that starts on a round side, From Object given by its point alone,
+/// are the tooth turned or mirrored. The tooth's own join covers the point, and the copies were built
+/// again in the model after it, where the point alone found another face: the tooth's side, so they
+/// started on the plane y = 48 through the point, or with a profile 10 wide its top, so they stood
+/// 5 off the disc, each a piece of its own. The disc is π 50² 20. Any line along y through the
+/// profile crosses a tooth over 5, the side's curve moved by 5, so a tooth is its profile's area
+/// times 5: 8 × 10 × 5 = 400, or 500 for the wider one. With a second side the tooth starts on the
+/// plane y = 48 where the side meets the middle of the profile (its warning says so), runs from
+/// y = 46 to 53, and adds what lies outside the disc: 10 (53 × 8 − (F(18) − F(10))), with F(x) =
+/// (x √(50² − x²) + 50² asin(x / 50)) / 2 the integral of √(50² − x²). A point 1 off the side under
+/// the middle of the profile, (14, 49, 10), turned or mirrored as each copy is, lies in that copy.
+#[test]
+fn copies_of_a_tooth_from_a_point_on_a_round_side_are_the_tooth_moved() {
+    let circular = serde_json::json!({"type": "pattern", "pattern": {"type": "circular", "origin": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0], "count": "6", "angle": "360 deg"}});
+    let mirror = serde_json::json!({"type": "mirror", "plane": {"type": "origin", "name": "XZ"}});
+    // The turns by 60°: cosines and sines.
+    let h = 3.0_f64.sqrt() / 2.0;
+    let turns = [(1.0, 0.0), (0.5, h), (-0.5, h), (-1.0, 0.0), (-0.5, -h), (0.5, -h)];
+    let turned: Vec<Vec3> = turns.iter().map(|&(c, s)| Vec3::new(14.0 * c - 49.0 * s, 14.0 * s + 49.0 * c, 10.0)).collect();
+    let mirrored = vec![Vec3::new(14.0, 49.0, 10.0), Vec3::new(14.0, -49.0, 10.0)];
+    let f = |x: f64| (x * (2500.0 - x * x).sqrt() + 2500.0 * (x / 50.0).det_asin()) / 2.0;
+    let two_sided = 10.0 * (53.0 * 8.0 - (f(18.0) - f(10.0)));
+    for (x0, x1, second_side, copies, teeth, tooth) in [
+        (10.0, 18.0, false, circular.clone(), turned.clone(), 400.0),
+        (10.0, 18.0, false, mirror.clone(), mirrored.clone(), 400.0),
+        (9.0, 19.0, false, circular.clone(), turned.clone(), 500.0),
+        (9.0, 19.0, false, mirror, mirrored, 500.0),
+        (10.0, 18.0, true, circular, turned, two_sided),
+    ] {
+        let doc = tooth_on_a_disc(x0, x1, second_side, copies);
+        let mut m = Model::new();
+        m.evaluate(&doc);
+        no_errors(&m);
+        let st = m.state();
+        assert_eq!(st.bodies.len(), 1, "{:?}", st.bodies.iter().map(|b| &b.name).collect::<Vec<_>>());
+        let disc = &st.bodies[0];
+        let expect = std::f64::consts::PI * 50.0 * 50.0 * 20.0 + teeth.len() as f64 * tooth;
+        let volume = measure(&disc.body).unwrap().volume;
+        assert!(rel(volume, expect) < 1e-9, "{x0}..{x1}, {} teeth: {volume} against {expect}", teeth.len());
+        assert_eq!(disc.body.shell_count(), 1, "{x0}..{x1}: every copy stands on the disc");
+        for p in &teeth {
+            assert!(disc.body.contains(*p), "{x0}..{x1}: a copy stands on the side at {p:?}");
+        }
+    }
+}
+
 /// A cut of several bodies cuts again only those that changed: the rod, which `w` does not
 /// move, keeps the very body its earlier cut gave, while the cap `w` sizes is cut again.
 #[test]

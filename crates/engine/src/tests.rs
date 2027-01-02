@@ -8129,6 +8129,7 @@ mod thin_lens_saved;
 mod thin_lofts_join_refused_saved;
 mod thin_slab_kept_saved;
 mod thin_wall_fillet_saved;
+mod tooth_pattern_from_point_saved;
 mod torus_junction_saved;
 mod torus_round_used_saved;
 mod torus_seam_touched_saved;

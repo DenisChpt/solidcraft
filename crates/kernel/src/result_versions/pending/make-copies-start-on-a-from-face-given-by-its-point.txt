@@ -1,0 +1,1 @@
+make: a pattern's or mirror's copies of an extrude that starts From Object on a face given by its point alone are built where the extrude was built, so they start on that face as it does (#46552)

@@ -38886,7 +38886,8 @@ fn pattern_hole_direction(
 /// extrude, a revolve, a primitive: not a hole or a rib, whose tools are built at each spot).
 /// Its face points follow their named faces, to where the feature found them before it ran; a
 /// finite To Object or a To Next source is built from its seed's inputs, before a later feature
-/// consumed its reference face or the seed's own body stood in its way.
+/// consumed its reference face or the seed's own body stood in its way, and one that starts From
+/// Object on a face given by its point alone where it was built ([`starts_from_point_alone`]).
 fn source_tools(
     doc: &Document,
     vals: &BTreeMap<String, Value>,
@@ -38935,8 +38936,17 @@ fn source_tools_apart(
     let source = moved.as_ref().unwrap_or(src);
     let _seed_frames = historical.as_ref().map(|_| ToolFrames::install(seed_doc, source, seed_state));
     let trim_operand = if historical.is_some() { ModelBody::historical_operand } else { ModelBody::traced };
+    // A From Object face given by its point alone is the face under the point in the model the
+    // source was built in. A join or a cut of the source's own can cover the point in `st`, and the
+    // point alone finds another face there: the side or the top of the source's own tooth, the wall
+    // of its cut. The copy is built where the source was built, as below when the source's own join
+    // took the face its To Object points at, so that it is the source's own tool, moved (#14305).
+    let built_there = if historical.is_none() && starts_from_point_alone(source) { inputs.before(sources, src).ok() } else { None };
     let tools = if historical.is_some() {
         feature_tools_with_constructor(seed_doc, vals, source, seed_state, &mut None, trim_operand, &mut Vec::new(), &mut None, !separate)?
+    } else if let Some(before) = built_there {
+        let _frames = ToolFrames::install(doc, src, before);
+        feature_tools_with_constructor(doc, vals, source, before, &mut None, ModelBody::traced, &mut Vec::new(), &mut None, !separate)?
     } else {
         match feature_tools_with_constructor(
             doc,
@@ -39649,6 +39659,16 @@ struct ReplayHistory<'a> {
 fn replays_finite_to_object(f: &Feature) -> bool {
     matches!(&f.kind, FeatureKind::Extrude { extent, .. }
         if (extent.to.is_some() || extent.to2.is_some()) && !extent.through_all && !extent.through_all2)
+}
+
+/// Whether `f` is an extrude that starts From Object on a face it gives by its point alone (no
+/// face name, as a plugin or a script that writes a design may give it). Through All is left out,
+/// as for To Object ([`replays_finite_to_object`]): it keeps sizing itself from the live targets.
+fn starts_from_point_alone(f: &Feature) -> bool {
+    let FeatureKind::Extrude { extent, .. } = &f.kind else { return false };
+    let [to_named, from_named, _] = extent.named_picks();
+    // The face names follow `face_points`: To, then From.
+    from_named && !extent.through_all && !extent.through_all2 && f.face_names.get(usize::from(to_named)).is_none_or(String::is_empty)
 }
 
 /// A new body with direct, unique object picks in its own frame reads just those bodies and
