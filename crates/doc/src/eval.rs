@@ -49856,7 +49856,8 @@ fn split_tool_of<'a>(
     Ok((tb, point))
 }
 
-/// The faces of `mb` at `at` split by Split Face `f`'s tool: `tool` (a body where it splits, in
+/// The faces of `mb` at `at`, each with every piece of it on the same surface
+/// ([`kernel::with_same_surface`]), split by Split Face `f`'s tool: `tool` (a body where it splits, in
 /// `mb`'s frame, and a point on its face), else its sketch, else its plane. `place` is for a copy
 /// of `f` by a pattern or mirror (#31010): where the frame `f`'s picks are kept in is placed, and
 /// the copy's transform from that frame into `mb`'s, which the sketch or the plane is moved by.
@@ -49885,6 +49886,10 @@ fn split_faces_by(
             picked_at.push(*p);
         }
     }
+    // A face held in pieces on one surface (a round end with the seam of the cylinder it was
+    // joined from down it) is one face to whoever picks it: every piece is split, as Delete Face
+    // and Shell take them all. Pieces split on purpose stay apart.
+    let faces = kernel::with_same_surface(&mb.body, &picked);
     // From the world into the frame the picks are kept in, then moved with the copy.
     let into_body = || {
         let world = place.map_or_else(|| body_world(doc, mb), |(frame, _)| *frame);
@@ -49909,11 +49914,11 @@ fn split_faces_by(
             let along = crate::mat_mul(&inverse, &doc.component_transform(f.component));
             let picked_wires = split_wires(&ss, wires)?;
             let unit = split_face_direction(direction)?;
-            let swept = kernel::curves3d_tool(&mb.body, &picked, picked_wires, unit.map(|d| crate::apply_vector(&along, d)))?;
+            let swept = kernel::curves3d_tool(&mb.body, &faces, picked_wires, unit.map(|d| crate::apply_vector(&along, d)))?;
             // With no direction given, a closed curve on the faces cuts along itself
             // only; a given direction sweeps it through all of them.
             if unit.is_none() && !*swept_through {
-                on_faces = kernel::curves3d_on_faces(&mb.body, &picked, &swept)?;
+                on_faces = kernel::curves3d_on_faces(&mb.body, &faces, &swept)?;
             }
             swept
         }
@@ -49965,7 +49970,7 @@ fn split_faces_by(
     // A picked face the tool misses is left whole, with a warning, as long as the tool
     // crosses one of them (#15583).
     // Where that divides nothing the curve is swept through, so no split that worked is refused.
-    let near = match on_faces.map(|t| (kernel::split_faces_where_crossed(&mb.body, &picked, &t), t)) {
+    let near = match on_faces.map(|t| (kernel::split_faces_where_crossed(&mb.body, &faces, &t), t)) {
         Some((Ok(split), t)) => Some((t, split)),
         // Stopped work is no answer: it is passed on, not started again.
         Some((Err(e @ kernel::KernelError::Stopped(_)), _)) => return Err(e.into()),
@@ -49974,20 +49979,24 @@ fn split_faces_by(
     let (split_tool, (nb, from, missed)) = match near {
         Some(near) => near,
         None => {
-            let split = kernel::split_faces_where_crossed(&mb.body, &picked, &split_tool)?;
+            let split = kernel::split_faces_where_crossed(&mb.body, &faces, &split_tool)?;
             (split_tool, split)
         }
     };
-    let note = (!missed.is_empty()).then(|| {
-        let at: Vec<String> = picked
-            .iter()
-            .zip(&picked_at)
-            .filter(|(fi, _)| missed.contains(fi))
-            .map(|(_, p)| format!("({:.3}, {:.3}, {:.3})", p.x, p.y, p.z))
-            .collect();
-        format!("the tool does not cross {} of the {} picked faces, left whole: at {}", missed.len(), picked.len(), at.join(", "))
-    });
-    let (pieces, parted) = split_piece_roles(&nb, &from, &picked, &split_tool);
+    // A pick is left whole where the tool crosses no piece of its face.
+    let whole: Vec<String> = picked
+        .iter()
+        .zip(&picked_at)
+        .filter(|(fi, _)| missed.contains(fi) && kernel::with_same_surface(&mb.body, &[**fi]).iter().all(|piece| missed.contains(piece)))
+        .map(|(_, p)| format!("({:.3}, {:.3}, {:.3})", p.x, p.y, p.z))
+        .collect();
+    let note = (!whole.is_empty())
+        .then(|| format!("the tool does not cross {} of the {} picked faces, left whole: at {}", whole.len(), picked.len(), whole.join(", ")));
+    // The pieces are named after the picked faces and the other pieces of their faces the tool
+    // crossed. One it missed is left as it was, as a face not picked: parted from the pieces where
+    // the tool runs along the edge between them (a split line on the seam).
+    let named: Vec<usize> = faces.iter().copied().filter(|f| picked.contains(f) || !missed.contains(f)).collect();
+    let (pieces, parted) = split_piece_roles(&nb, &from, &named, &split_tool);
     Ok((Traced::step(nb, &[&mb.traced()]).with_pieces(pieces).with_parted(parted), note))
 }
 

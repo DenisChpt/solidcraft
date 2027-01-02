@@ -8094,6 +8094,7 @@ mod spiral_join;
 mod spline_corner_side_saved;
 mod split_copies;
 mod split_face_past_a_sharp_corner_saved;
+mod split_face_round_end_saved;
 mod split_openings_shelled_saved;
 mod split_part_passed_by_saved;
 mod split_picks;

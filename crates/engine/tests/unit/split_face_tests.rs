@@ -424,6 +424,80 @@ fn split_pieces_count_and_move_apart() {
     assert!((v - 25200.0).abs() < 1e-6 * 25200.0, "{v}");
 }
 
+/// #46494: a box 20 x 8 x 10 with a cylinder of radius 4 and height 10 joined at the middle of
+/// each short side. A cylinder's seam lies 35.13 degrees round from its +X side, so it runs down
+/// the round end at x = 10, which the part holds in two faces on one surface (from -90 to 35.13
+/// degrees and from there to 90); at x = -10 it lies inside the box, and the end is one face.
+fn slot() -> Session {
+    let mut s = crate::session();
+    run(&mut s, "solid.box", json!({"corner": [-10, -4, 0], "length": 20, "width": 8, "height": 10, "body_name": "P"}));
+    for (x, name) in [(10, "A"), (-10, "B")] {
+        run(&mut s, "solid.cylinder", json!({"base": [x, 0, 0], "axis": "Z", "radius": 4, "height": 10, "operation": "new", "body_name": name}));
+    }
+    run(&mut s, "solid.combine", json!({"target": "P", "tools": ["A", "B"], "operation": "join"}));
+    s
+}
+
+/// A point on [`slot`]'s round end at x = 10, `degrees` round from +X, at height `z`.
+fn on_end(degrees: f64, z: f64) -> [f64; 3] {
+    let turn = degrees.to_radians();
+    [10.0 + 4.0 * turn.det_cos(), 4.0 * turn.det_sin(), z]
+}
+
+/// (faces the part shows, kernel faces) of [`slot`]'s body.
+fn slot_faces(s: &mut Session) -> (u64, u64) {
+    let m = run(s, "inspect.measure", json!({ "bodies": ["P"] }))["bodies"][0].clone();
+    (m["faces"].as_u64().unwrap_or(0), m["kernel"]["faces"].as_u64().unwrap_or(0))
+}
+
+/// #46494: one pick on either piece of [`slot`]'s end at x = 10 splits the whole end, as a pick on
+/// each piece does, and names the four pieces as that split does. The plane z = 5.5 makes 7 faces
+/// of the 6 the part shows. A Shell 1 thick open at the end above the split then opens that part
+/// alone. The solid holds `10 (20 x 8 + 16 pi)`. With `d = 4 - 1`, its hollow has the section
+/// `20 x 2d + pi d^2` from z = 1 up to the split, and above it up to z = 9 the same with the open
+/// half disc of radius 4 between the inner walls y = -+d in place of the closed one of radius d:
+/// that half disc less the two segments past the chords y = -+d, `8 pi - (16 acos(d / 4) - d
+/// sqrt(16 - d^2))`. Opening the end below the split as well, as one pick did, takes 33.16 more.
+/// A plane that crosses only the piece not picked (y = 3, at 48.6 degrees) splits the end too,
+/// where it was refused as missing it; one that crosses only the picked piece (y = -3) leaves the
+/// other piece as it was.
+#[test]
+fn one_pick_on_a_round_end_in_two_pieces_splits_the_whole_end() {
+    use std::f64::consts::PI;
+    let plane = json!({"origin": [0, 0, 5.5], "normal": [0, 0, 1]});
+    let split = |picks: Vec<[f64; 3]>| {
+        let mut s = slot();
+        assert_eq!(slot_faces(&mut s), (6, 7), "the end at x = 10 is two faces");
+        run(&mut s, "solid.split_face", json!({"body": "P", "faces": picks, "plane": plane}));
+        assert_eq!(slot_faces(&mut s), (7, 9), "{picks:?}");
+        let mut names = solidcraft_doc::naming::face_names(s.model.state().body("P").unwrap()).to_vec();
+        names.sort();
+        (s, names)
+    };
+    let (below, above) = (on_end(-25.0, 5.2), on_end(60.0, 5.2));
+    let (_, both) = split(vec![below, above]);
+    let d = 3.0_f64;
+    let closed = 20.0 * 2.0 * d + PI * d * d;
+    let open = 20.0 * 2.0 * d + PI * d * d / 2.0 + 8.0 * PI - (16.0 * (d / 4.0).det_acos() - d * (16.0 - d * d).sqrt());
+    let solid = 10.0 * (20.0 * 8.0 + 16.0 * PI);
+    let want = solid - (4.5 * closed + 3.5 * open);
+    for degrees in [-25.0, 60.0] {
+        let (mut s, names) = split(vec![on_end(degrees, 5.2)]);
+        assert_eq!(names, both, "one pick at {degrees} degrees");
+        run(&mut s, "solid.shell", json!({"body": "P", "faces": [on_end(degrees, 7.0)], "thickness": 1}));
+        let (_, v) = faces_volume(&mut s, "P");
+        assert!((v - want).abs() < 1e-6 * want, "{degrees} degrees: {v} against {want}, {} with the end open below too", solid - 8.0 * open);
+    }
+    let mut s = slot();
+    run(&mut s, "solid.split_face", json!({"body": "P", "faces": [below], "plane": {"origin": [0, 3, 0], "normal": [0, 1, 0]}}));
+    assert_eq!(slot_faces(&mut s), (7, 8));
+    let mut s = slot();
+    let other = face_at(&s, "P", above).1;
+    run(&mut s, "solid.split_face", json!({"body": "P", "faces": [below], "plane": {"origin": [0, -3, 0], "normal": [0, 1, 0]}}));
+    assert_eq!(slot_faces(&mut s), (7, 8));
+    assert_eq!(face_at(&s, "P", above).1, other, "the piece the plane misses keeps its name");
+}
+
 /// The face of body `b` at `p`, its index and its name.
 fn face_at(s: &Session, b: &str, p: [f64; 3]) -> (usize, String) {
     let st = s.model.state();
