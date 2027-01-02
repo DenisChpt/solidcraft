@@ -100,9 +100,10 @@
 //! four edges between two planes, one standing on each of its faces, that meet there in a convex
 //! edge, the blend ends on those planes as it does with nothing else on the faces: each rail on its
 //! own, the cap split where they cross, or all on the one that ends both rails
-//! (`fillet_corner::topology::nx1_end::ridge`). Their feet are left out ([`ends_on_two_walls`]). Carried on one at a time, each plane gave back all
-//! that lies behind it, so the two gave back what lies behind either of them, where the walls'
-//! solid is what lies behind both: the blend ended on the lower plane where it ends on the higher.
+//! (`fillet_corner::topology::nx1_end::ridge`). Their feet are left out ([`ends_on_two_walls`]).
+//! Carried on one at a time, each plane gave back all that lies behind it, so the two gave back
+//! what lies behind either of them, where the walls' solid is what lies behind both: the blend
+//! ended on the lower plane where it ends on the higher.
 //! Nor is a column planned whose box reaches the foot of one of those planes ([`holds_a_side`]): a
 //! post beside the edge's end. The box cut away would take some of the two planes' solid with the
 //! post, and the blend on what is left would end on the other plane alone.
@@ -2193,9 +2194,9 @@ fn across(b: &Brep, e: EdgeId, f: FaceId) -> Result<Option<FaceId>> {
 /// walls' solid is what lies behind both planes. The blend ends on them there: each rail on its own
 /// wall and the cap split where the planes cross, or all on the one that ends both rails
 /// (`fillet_corner::topology::nx1_end::ridge`). They are the End's faces, not walls the blend runs
-/// into. Carried on through the two faces one at a
-/// time, each gave back all that lies behind its own plane, so the two gave back what lies behind
-/// either of them: the blend ended on the lower plane, where it ends on the higher one.
+/// into. Carried on through the two faces one at a time, each gave back all that lies behind its
+/// own plane, so the two gave back what lies behind either of them: the blend ended on the lower
+/// plane, where it ends on the higher one.
 ///
 /// # Errors
 /// The kernel's errors reading the edges, their faces and vertices.
@@ -2384,8 +2385,8 @@ pub fn plan(
                 end_sides,
             } = feet_on(k, b, f, up, picked, round_walls)?;
             // the box cut away above the face for a column must hold no side edge of an End on two
-            // walls: it would take some of those walls away, and the blend on what is left would not
-            // end on both
+            // walls: it would take some of those walls away, and the blend on what is left would
+            // not end on both
             let by = vertex::corner::xsect_tol_3d_of_brep(k, b);
             let clear = |b: &Brep, corners: &[Point3; 4]| -> Result<bool> {
                 Ok(!holds_a_side(b, corners, &end_sides, by)?)
